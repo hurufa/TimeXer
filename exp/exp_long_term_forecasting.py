@@ -36,6 +36,16 @@ class Exp_Long_Term_Forecast(Exp_Basic):
         criterion = nn.MSELoss()
         return criterion
 
+    def _build_dec_inp(self, batch_y):
+        # Input decoder: label_len langkah terakhir riwayat + nol untuk horizon.
+        # Bila --future_exo aktif (proyek celah B), kolom eksogen di horizon diisi nilai
+        # prakiraan day-ahead yang memang diketahui saat meramal; kolom target tetap nol.
+        dec = torch.zeros_like(batch_y[:, -self.args.pred_len:, :]).float()
+        if getattr(self.args, 'future_exo', 'none') != 'none':
+            dec[:, :, :-1] = batch_y[:, -self.args.pred_len:, :-1]
+            assert torch.all(dec[:, :, -1] == 0), 'kebocoran: target horizon masuk dec_inp'
+        return torch.cat([batch_y[:, :self.args.label_len, :], dec], dim=1).float().to(self.device)
+
     def vali(self, vali_data, vali_loader, criterion):
         total_loss = []
         self.model.eval()
@@ -48,8 +58,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 batch_y_mark = batch_y_mark.float().to(self.device)
 
                 # decoder input
-                dec_inp = torch.zeros_like(batch_y[:, -self.args.pred_len:, :]).float()
-                dec_inp = torch.cat([batch_y[:, :self.args.label_len, :], dec_inp], dim=1).float().to(self.device)
+                dec_inp = self._build_dec_inp(batch_y)
                 # encoder - decoder
                 if self.args.use_amp:
                     with torch.cuda.amp.autocast():
@@ -112,8 +121,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 batch_y_mark = batch_y_mark.float().to(self.device)
 
                 # decoder input
-                dec_inp = torch.zeros_like(batch_y[:, -self.args.pred_len:, :]).float()
-                dec_inp = torch.cat([batch_y[:, :self.args.label_len, :], dec_inp], dim=1).float().to(self.device)
+                dec_inp = self._build_dec_inp(batch_y)
 
                 # encoder - decoder
                 if self.args.use_amp:
@@ -197,8 +205,7 @@ class Exp_Long_Term_Forecast(Exp_Basic):
                 batch_y_mark = batch_y_mark.float().to(self.device)
 
                 # decoder input
-                dec_inp = torch.zeros_like(batch_y[:, -self.args.pred_len:, :]).float()
-                dec_inp = torch.cat([batch_y[:, :self.args.label_len, :], dec_inp], dim=1).float().to(self.device)
+                dec_inp = self._build_dec_inp(batch_y)
                 # encoder - decoder
                 if self.args.use_amp:
                     with torch.cuda.amp.autocast():

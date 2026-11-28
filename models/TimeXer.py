@@ -154,6 +154,20 @@ class Model(nn.Module):
         self.head = FlattenHead(configs.enc_in, self.head_nf, configs.pred_len,
                                 head_dropout=configs.dropout)
 
+        # Celah B: eksogen masa depan (prakiraan day-ahead untuk horizon). Modul dibuat paling
+        # akhir agar inisialisasi modul lain identik dengan TimeXer asli untuk seed yang sama.
+        self.future_exo = getattr(configs, 'future_exo', 'none')
+        if self.future_exo != 'none':
+            assert configs.features == 'MS', '--future_exo hanya untuk features MS (target kolom terakhir)'
+        if self.future_exo == 'extend':
+            # pembanding sederhana: jendela eksogen 168+24 lewat satu proyeksi bersama
+            self.ex_embedding = DataEmbedding_inverted(configs.seq_len + configs.pred_len, configs.d_model,
+                                                       configs.embed, configs.freq, configs.dropout)
+        elif self.future_exo in ('cross', 'cross_shuffle'):
+            # usulan: token eksogen masa depan dengan proyeksi sendiri, ikut cross-attention
+            self.fut_embedding = DataEmbedding_inverted(configs.pred_len, configs.d_model,
+                                                        configs.embed, configs.freq, configs.dropout)
+
     def forecast(self, x_enc, x_mark_enc, x_dec, x_mark_dec):
         if self.use_norm:
             # Normalization from Non-stationary Transformer
@@ -165,7 +179,22 @@ class Model(nn.Module):
         _, _, N = x_enc.shape
 
         en_embed, n_vars = self.en_embedding(x_enc[:, :, -1].unsqueeze(-1).permute(0, 2, 1))
-        ex_embed = self.ex_embedding(x_enc[:, :, :-1], x_mark_enc)
+        if self.future_exo == 'none':
+            ex_embed = self.ex_embedding(x_enc[:, :, :-1], x_mark_enc)
+        else:
+            fut = x_dec[:, -self.pred_len:, :-1]          # eksogen horizon (target tidak ikut)
+            fut_mark = x_mark_dec[:, -self.pred_len:, :]  # fitur kalender horizon
+            if self.use_norm:  # skala sama dengan eksogen riwayat
+                fut = (fut - means[:, :, :-1]) / stdev[:, :, :-1]
+            if self.future_exo == 'cross_shuffle':
+                # kontrol: nilai eksogen milik sampel lain dalam batch (parameter sama, informasi salah)
+                fut = torch.roll(fut, shifts=1, dims=0)
+            if self.future_exo == 'extend':
+                ex_embed = self.ex_embedding(torch.cat([x_enc[:, :, :-1], fut], 1),
+                                             torch.cat([x_mark_enc, fut_mark], 1))
+            else:
+                ex_embed = torch.cat([self.ex_embedding(x_enc[:, :, :-1], x_mark_enc),
+                                      self.fut_embedding(fut, fut_mark)], 1)
 
         enc_out = self.encoder(en_embed, ex_embed)
         enc_out = torch.reshape(
