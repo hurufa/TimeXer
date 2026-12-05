@@ -1,7 +1,7 @@
 """
 tahap2_runner.py - Satu run TimeXer Tahap 2 yang bisa dilanjutkan setelah sesi Colab putus.
 
-Dipanggil oleh notebook Tahap2_Run_EPF.ipynb dari folder repo TimeXer (commit c6ca11b):
+Dipanggil oleh notebook Tahap2_Run_EPF.ipynb dari folder repo TimeXer (branch feat/future-exo):
   python -u tahap2_runner.py --market NP --mode extend --seed 2021 --out_root "<folder Hasil Tahap 2>" --owner rizky
   python -u tahap2_runner.py --market NP --mode extend --seed 2021 --out_root ... --benchmark_iters 300   # ukur runtime saja
 
@@ -26,6 +26,11 @@ import torch
 MARKETS = {'NP': dict(e_layers=3, d_ff=512, batch_size=4), 'PJM': dict(e_layers=3, d_ff=2048, batch_size=16),
            'BE': dict(e_layers=2, d_ff=512, batch_size=16), 'FR': dict(e_layers=2, d_ff=2048, batch_size=16),
            'DE': dict(e_layers=1, d_ff=2048, batch_size=4)}
+# Nama mode di notebook -> argumen run.py. cross_g/cross_gd = usulan no. 7 (gate) dan 8 (future-token dropout)
+FUTURE_DROP = 0.3  # dipilih tanpa tuning; catat sebagai penyimpangan bila diubah
+MODES = {'none': [], 'extend': [], 'cross': [], 'cross_shuffle': [],
+         'cross_g': ['--future_exo', 'cross', '--future_gate', '1'],
+         'cross_gd': ['--future_exo', 'cross', '--future_gate', '1', '--future_drop', str(FUTURE_DROP)]}
 STALE_MIN, BEAT_SEC = 6, 90  # kunci dianggap basi setelah ~4 detak terlewat
 
 
@@ -41,7 +46,8 @@ def build_args(market, mode, cli):
             '--model', 'TimeXer', '--data', 'custom', '--root_path', './dataset/EPF/', '--data_path', f'{market}.csv',
             '--features', 'MS', '--seq_len', '168', '--pred_len', '24', '--enc_in', '3', '--dec_in', '3', '--c_out', '1',
             '--des', f'Timexer-MS_fe-{mode}', '--patch_len', '24', '--d_model', '512', '--itr', '1',
-            '--num_workers', str(cli.num_workers), '--train_epochs', str(cli.train_epochs), '--future_exo', mode]
+            '--num_workers', str(cli.num_workers), '--train_epochs', str(cli.train_epochs)]
+    argv += MODES[mode] or ['--future_exo', mode]
     for k, v in MARKETS[market].items():
         argv += [f'--{k}', str(v)]
     for kv in cli.set:  # hanya untuk uji kecil, mis. --set d_model=32
@@ -216,6 +222,18 @@ def train_resumable(exp, args, run_dir, local_dir, meta):
     return hist
 
 
+def eval_test(exp, args, future_off):
+    """MSE/MAE uji (skala ternormalisasi, sama dengan exp.test) dengan future token aktif atau dimatikan."""
+    _, tl = exp._get_data(flag='test'); exp.model.eval(); exp.model.future_off = future_off; se = ae = n = 0
+    with torch.no_grad():
+        for bx, by, bxm, bym in tl:
+            bx, by, bxm, bym = [t.float().to(exp.device) for t in (bx, by, bxm, bym)]
+            out = exp.model(bx, bxm, exp._build_dec_inp(by), bym)[:, -args.pred_len:, -1:]
+            d = out - by[:, -args.pred_len:, -1:]; se += d.pow(2).sum().item(); ae += d.abs().sum().item(); n += d.numel()
+    exp.model.future_off = False
+    return dict(mse=se / n, mae=ae / n)
+
+
 def benchmark(exp, args, n_iters, out_root, market, mode):
     """Ukur detik/iterasi latih dan validasi, lalu perkirakan waktu per epoch dan per run (10 epoch)."""
     _, tl = exp._get_data(flag='train'); _, vl = exp._get_data(flag='val')
@@ -252,7 +270,7 @@ def benchmark(exp, args, n_iters, out_root, market, mode):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument('--market', required=True, choices=list(MARKETS)); p.add_argument('--mode', required=True)
+    p.add_argument('--market', required=True, choices=list(MARKETS)); p.add_argument('--mode', required=True, choices=list(MODES))
     p.add_argument('--seed', type=int, required=True); p.add_argument('--out_root', required=True)
     p.add_argument('--owner', default='?'); p.add_argument('--train_epochs', type=int, default=10)
     p.add_argument('--num_workers', type=int, default=2); p.add_argument('--benchmark_iters', type=int, default=0)
@@ -292,6 +310,11 @@ def main():
         t0 = time.time()
         hist = train_resumable(exp, args, run_dir, local_dir, meta)
         t1 = time.time(); exp.test(setting); t_test = time.time() - t1
+        extra = {}
+        if getattr(exp.model, 'future_gate', 0):  # nilai gate + skenario prakiraan masa depan tidak tersedia
+            extra['gate_tanh_per_layer'] = torch.tanh(exp.model.fut_gates.detach()).cpu().tolist()
+            extra['test_full'], extra['test_future_off'] = eval_test(exp, args, False), eval_test(exp, args, True)
+            print(f">>> gate {extra['gate_tanh_per_layer']} | uji tanpa masa depan {extra['test_future_off']}")
 
         res = os.path.join('./results', setting)
         for f in ('pred.npy', 'true.npy'):
@@ -306,7 +329,7 @@ def main():
                        max_mem_alloc_MiB_last_attempt=round(torch.cuda.max_memory_allocated() / 2**20) if torch.cuda.is_available() else None,
                        n_params=sum(p.numel() for p in exp.model.parameters()),
                        args={k: v for k, v in vars(args).items() if isinstance(v, (int, float, str, bool))},
-                       history=hist, finished_utc=now())
+                       history=hist, finished_utc=now(), **extra)
         save_json(os.path.join(run_dir, 'metrics.json'), metrics)
         save_json(os.path.join(run_dir, 'SELESAI.json'), dict(run_id=run_id, owner=cli.owner, finished_utc=now(),
                                                               test_mse=mse, vali_mse_best=min(vali)))

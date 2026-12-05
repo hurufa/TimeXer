@@ -55,9 +55,12 @@ class Encoder(nn.Module):
         self.norm = norm_layer
         self.projection = projection
 
-    def forward(self, x, cross, x_mask=None, cross_mask=None, tau=None, delta=None):
-        for layer in self.layers:
-            x = layer(x, cross, x_mask=x_mask, cross_mask=cross_mask, tau=tau, delta=delta)
+    def forward(self, x, cross, x_mask=None, cross_mask=None, tau=None, delta=None, fut=None, fut_gates=None,
+                fut_keep=None):
+        for i, layer in enumerate(self.layers):
+            g = None if fut is None else fut_gates[i]
+            x = layer(x, cross, x_mask=x_mask, cross_mask=cross_mask, tau=tau, delta=delta, fut=fut, fut_gate=g,
+                      fut_keep=fut_keep)
 
         if self.norm is not None:
             x = self.norm(x)
@@ -82,7 +85,8 @@ class EncoderLayer(nn.Module):
         self.dropout = nn.Dropout(dropout)
         self.activation = F.relu if activation == "relu" else F.gelu
 
-    def forward(self, x, cross, x_mask=None, cross_mask=None, tau=None, delta=None):
+    def forward(self, x, cross, x_mask=None, cross_mask=None, tau=None, delta=None, fut=None, fut_gate=None,
+                fut_keep=None):
         B, L, D = cross.shape
         x = x + self.dropout(self.self_attention(
             x, x, x,
@@ -101,6 +105,13 @@ class EncoderLayer(nn.Module):
         x_glb_attn = torch.reshape(x_glb_attn,
                                    (x_glb_attn.shape[0] * x_glb_attn.shape[1], x_glb_attn.shape[2])).unsqueeze(1)
         x_glb = x_glb_ori + x_glb_attn
+        if fut is not None:
+            # Celah B, cabang future token bergerbang: softmax terpisah dari token riwayat (bobot cross_attention
+            # dipakai bersama), dikali tanh(gate) per layer dan fut_keep per sampel (0 = future token dibuang).
+            f = self.dropout(self.cross_attention(x_glb.reshape(B, -1, D), fut, fut, attn_mask=None,
+                                                  tau=tau, delta=delta)[0])
+            f = f.reshape(-1, D).unsqueeze(1)
+            x_glb = x_glb + torch.tanh(fut_gate) * fut_keep.view(-1, 1, 1) * f
         x_glb = self.norm2(x_glb)
 
         y = x = torch.cat([x[:, :-1, :], x_glb], dim=1)
@@ -167,6 +178,15 @@ class Model(nn.Module):
             # usulan: token eksogen masa depan dengan proyeksi sendiri, ikut cross-attention
             self.fut_embedding = DataEmbedding_inverted(configs.pred_len, configs.d_model,
                                                         configs.embed, configs.freq, configs.dropout)
+        # Usulan lanjutan (no. 7 dan 8): gate per layer (mulai 0, jadi awal latih = TimeXer tanpa masa depan)
+        # dan future-token dropout dengan peluang future_drop saat latih. Hanya untuk cross.
+        self.future_gate = int(getattr(configs, 'future_gate', 0))
+        self.future_drop = float(getattr(configs, 'future_drop', 0.0))
+        self.future_off = False  # True saat evaluasi skenario "prakiraan masa depan tidak tersedia"
+        assert self.future_drop == 0 or self.future_gate, '--future_drop butuh --future_gate 1'
+        if self.future_gate:
+            assert self.future_exo == 'cross' and self.n_vars == 1, '--future_gate hanya untuk --future_exo cross (MS)'
+            self.fut_gates = nn.Parameter(torch.zeros(configs.e_layers))
 
     def forecast(self, x_enc, x_mark_enc, x_dec, x_mark_dec):
         if self.use_norm:
@@ -192,11 +212,24 @@ class Model(nn.Module):
             if self.future_exo == 'extend':
                 ex_embed = self.ex_embedding(torch.cat([x_enc[:, :, :-1], fut], 1),
                                              torch.cat([x_mark_enc, fut_mark], 1))
+            elif self.future_gate:
+                B = x_enc.shape[0]
+                keep = torch.ones(B, device=x_enc.device)
+                if self.training and self.future_drop > 0:
+                    keep = (torch.rand(B, device=x_enc.device) >= self.future_drop).float()
+                if self.future_off:
+                    keep = torch.zeros(B, device=x_enc.device)
+                enc_out = self.encoder(en_embed, self.ex_embedding(x_enc[:, :, :-1], x_mark_enc),
+                                       fut=self.fut_embedding(fut, fut_mark), fut_gates=self.fut_gates, fut_keep=keep)
+                return self._head(enc_out, n_vars, means if self.use_norm else None, stdev if self.use_norm else None)
             else:
                 ex_embed = torch.cat([self.ex_embedding(x_enc[:, :, :-1], x_mark_enc),
                                       self.fut_embedding(fut, fut_mark)], 1)
 
         enc_out = self.encoder(en_embed, ex_embed)
+        return self._head(enc_out, n_vars, means if self.use_norm else None, stdev if self.use_norm else None)
+
+    def _head(self, enc_out, n_vars, means, stdev):
         enc_out = torch.reshape(
             enc_out, (-1, n_vars, enc_out.shape[-2], enc_out.shape[-1]))
         # z: [bs x nvars x d_model x patch_num]
