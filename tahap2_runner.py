@@ -73,9 +73,11 @@ def rng_state():
 
 
 def set_rng_state(s):
-    random.setstate(s['py']); np.random.set_state(s['np']); torch.set_rng_state(s['torch'])
+    # torch.load(last.pth, map_location=cuda) ikut memindah state RNG ke GPU, padahal set_rng_state wajib
+    # menerima ByteTensor di CPU (galat "RNG state must be a torch.ByteTensor"). Karena itu selalu .cpu().
+    random.setstate(s['py']); np.random.set_state(s['np']); torch.set_rng_state(s['torch'].cpu())
     if s['cuda'] is not None and torch.cuda.is_available():
-        torch.cuda.set_rng_state_all(s['cuda'])
+        torch.cuda.set_rng_state_all([t.cpu() for t in s['cuda']])
 
 
 def atomic_write(path, writer):
