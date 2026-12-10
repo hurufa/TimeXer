@@ -22,13 +22,13 @@ class FlattenHead(nn.Module):
 
 
 class EnEmbedding(nn.Module):
-    def __init__(self, n_vars, d_model, patch_len, dropout):
+    def __init__(self, n_vars, d_model, patch_len, dropout, n_global=1):
         super(EnEmbedding, self).__init__()
         # Patching
         self.patch_len = patch_len
 
         self.value_embedding = nn.Linear(patch_len, d_model, bias=False)
-        self.glb_token = nn.Parameter(torch.randn(1, n_vars, 1, d_model))
+        self.glb_token = nn.Parameter(torch.randn(1, n_vars, n_global, d_model))  # celah C: n_global token (asli 1)
         self.position_embedding = PositionalEmbedding(d_model)
 
         self.dropout = nn.Dropout(dropout)
@@ -72,8 +72,9 @@ class Encoder(nn.Module):
 
 class EncoderLayer(nn.Module):
     def __init__(self, self_attention, cross_attention, d_model, d_ff=None,
-                 dropout=0.1, activation="relu"):
+                 dropout=0.1, activation="relu", n_global=1):
         super(EncoderLayer, self).__init__()
+        self.G = n_global  # jumlah global token di ujung deret token endogen (celah C)
         d_ff = d_ff or 4 * d_model
         self.self_attention = self_attention
         self.cross_attention = cross_attention
@@ -95,26 +96,26 @@ class EncoderLayer(nn.Module):
         )[0])
         x = self.norm1(x)
 
-        x_glb_ori = x[:, -1, :].unsqueeze(1)
+        G = self.G
+        x_glb_ori = x[:, -G:, :]  # [B*n_vars, G, D]; G = 1 identik dengan x[:, -1, :].unsqueeze(1)
         x_glb = torch.reshape(x_glb_ori, (B, -1, D))
         x_glb_attn = self.dropout(self.cross_attention(
             x_glb, cross, cross,
             attn_mask=cross_mask,
             tau=tau, delta=delta
         )[0])
-        x_glb_attn = torch.reshape(x_glb_attn,
-                                   (x_glb_attn.shape[0] * x_glb_attn.shape[1], x_glb_attn.shape[2])).unsqueeze(1)
+        x_glb_attn = torch.reshape(x_glb_attn, (-1, G, D))
         x_glb = x_glb_ori + x_glb_attn
         if fut is not None:
             # Celah B, cabang future token bergerbang: softmax terpisah dari token riwayat (bobot cross_attention
             # dipakai bersama), dikali tanh(gate) per layer dan fut_keep per sampel (0 = future token dibuang).
             f = self.dropout(self.cross_attention(x_glb.reshape(B, -1, D), fut, fut, attn_mask=None,
                                                   tau=tau, delta=delta)[0])
-            f = f.reshape(-1, D).unsqueeze(1)
+            f = f.reshape(-1, G, D)
             x_glb = x_glb + torch.tanh(fut_gate) * fut_keep.view(-1, 1, 1) * f
         x_glb = self.norm2(x_glb)
 
-        y = x = torch.cat([x[:, :-1, :], x_glb], dim=1)
+        y = x = torch.cat([x[:, :-G, :], x_glb], dim=1)
 
         y = self.dropout(self.activation(self.conv1(y.transpose(-1, 1))))
         y = self.dropout(self.conv2(y).transpose(-1, 1))
@@ -135,7 +136,8 @@ class Model(nn.Module):
         self.patch_num = int(configs.seq_len // configs.patch_len)
         self.n_vars = 1 if configs.features == 'MS' else configs.enc_in
         # Embedding
-        self.en_embedding = EnEmbedding(self.n_vars, configs.d_model, self.patch_len, configs.dropout)
+        self.n_global = int(getattr(configs, 'n_global', 1))
+        self.en_embedding = EnEmbedding(self.n_vars, configs.d_model, self.patch_len, configs.dropout, self.n_global)
 
         self.ex_embedding = DataEmbedding_inverted(configs.seq_len, configs.d_model, configs.embed, configs.freq,
                                                    configs.dropout)
@@ -156,12 +158,13 @@ class Model(nn.Module):
                     configs.d_ff,
                     dropout=configs.dropout,
                     activation=configs.activation,
+                    n_global=self.n_global,
                 )
                 for l in range(configs.e_layers)
             ],
             norm_layer=torch.nn.LayerNorm(configs.d_model)
         )
-        self.head_nf = configs.d_model * (self.patch_num + 1)
+        self.head_nf = configs.d_model * (self.patch_num + self.n_global)
         self.head = FlattenHead(configs.enc_in, self.head_nf, configs.pred_len,
                                 head_dropout=configs.dropout)
 

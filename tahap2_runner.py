@@ -26,11 +26,15 @@ import torch
 MARKETS = {'NP': dict(e_layers=3, d_ff=512, batch_size=4), 'PJM': dict(e_layers=3, d_ff=2048, batch_size=16),
            'BE': dict(e_layers=2, d_ff=512, batch_size=16), 'FR': dict(e_layers=2, d_ff=2048, batch_size=16),
            'DE': dict(e_layers=1, d_ff=2048, batch_size=4)}
-# Nama mode di notebook -> argumen run.py. cross_g/cross_gd = usulan no. 7 (gate) dan 8 (future-token dropout)
+# Nama mode di notebook -> argumen run.py. cross_g/cross_gd = usulan no. 7 (gate) dan 8 (future-token dropout);
+# extend_g2/extend_g4 = ablation jumlah global token (Tahap 3)
 FUTURE_DROP = 0.3  # dipilih tanpa tuning; catat sebagai penyimpangan bila diubah
 MODES = {'none': [], 'extend': [], 'cross': [], 'cross_shuffle': [],
          'cross_g': ['--future_exo', 'cross', '--future_gate', '1'],
-         'cross_gd': ['--future_exo', 'cross', '--future_gate', '1', '--future_drop', str(FUTURE_DROP)]}
+         'cross_gd': ['--future_exo', 'cross', '--future_gate', '1', '--future_drop', str(FUTURE_DROP)],
+         # Tahap 3, ablation celah C: usulan utama extend dengan 2 atau 4 global token (asli 1)
+         'extend_g2': ['--future_exo', 'extend', '--n_global', '2'],
+         'extend_g4': ['--future_exo', 'extend', '--n_global', '4']}
 STALE_MIN, BEAT_SEC = 6, 90  # kunci dianggap basi setelah ~4 detak terlewat
 
 
