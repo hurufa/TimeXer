@@ -34,7 +34,11 @@ MODES = {'none': [], 'extend': [], 'cross': [], 'cross_shuffle': [],
          'cross_gd': ['--future_exo', 'cross', '--future_gate', '1', '--future_drop', str(FUTURE_DROP)],
          # Tahap 3, ablation celah C: usulan utama extend dengan 2 atau 4 global token (asli 1)
          'extend_g2': ['--future_exo', 'extend', '--n_global', '2'],
-         'extend_g4': ['--future_exo', 'extend', '--n_global', '4']}
+         'extend_g4': ['--future_exo', 'extend', '--n_global', '4'],
+         # Tahap 3 revisi (umpan balik dosen), isolasi sumber perbaikan: kalender saja, prakiraan saja, tukar hari
+         'extend_cal': ['--future_exo', 'extend', '--future_part', 'cal'],
+         'extend_nocal': ['--future_exo', 'extend', '--future_part', 'fc'],
+         'extend_swap': ['--future_exo', 'extend', '--future_part', 'swap']}
 STALE_MIN, BEAT_SEC = 6, 90  # kunci dianggap basi setelah ~4 detak terlewat
 
 

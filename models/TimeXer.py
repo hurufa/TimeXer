@@ -186,6 +186,9 @@ class Model(nn.Module):
         self.future_gate = int(getattr(configs, 'future_gate', 0))
         self.future_drop = float(getattr(configs, 'future_drop', 0.0))
         self.future_off = False  # True saat evaluasi skenario "prakiraan masa depan tidak tersedia"
+        # Tahap 3, isolasi sumber perbaikan (hanya extend). 'swap' ditangani di Dataset_Custom.
+        self.future_part = getattr(configs, 'future_part', 'both')
+        assert self.future_part == 'both' or self.future_exo == 'extend', '--future_part hanya untuk --future_exo extend'
         assert self.future_drop == 0 or self.future_gate, '--future_drop butuh --future_gate 1'
         if self.future_gate:
             assert self.future_exo == 'cross' and self.n_vars == 1, '--future_gate hanya untuk --future_exo cross (MS)'
@@ -212,6 +215,10 @@ class Model(nn.Module):
             if self.future_exo == 'cross_shuffle':
                 # kontrol: nilai eksogen milik sampel lain dalam batch (parameter sama, informasi salah)
                 fut = torch.roll(fut, shifts=1, dims=0)
+            if self.future_part == 'cal':    # kalender saja: prakiraan = rerata riwayat (0 setelah normalisasi)
+                fut = torch.zeros_like(fut)
+            elif self.future_part == 'fc':   # prakiraan saja: kalender horizon dinolkan
+                fut_mark = torch.zeros_like(fut_mark)
             if self.future_exo == 'extend':
                 ex_embed = self.ex_embedding(torch.cat([x_enc[:, :, :-1], fut], 1),
                                              torch.cat([x_mark_enc, fut_mark], 1))

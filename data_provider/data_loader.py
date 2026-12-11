@@ -297,8 +297,27 @@ class Dataset_Custom(Dataset):
         seq_y = self.data_y[r_begin:r_end]
         seq_x_mark = self.data_stamp[s_begin:s_end]
         seq_y_mark = self.data_stamp[r_begin:r_end]
+        if getattr(self.args, 'future_part', 'both') == 'swap':
+            seq_y = self._swap_future(seq_y, index, s_end)
 
         return seq_x, seq_y, seq_x_mark, seq_y_mark
+
+    def _swap_future(self, seq_y, index, s_end):
+        """Kontrol Tahap 3 (extend_swap): kolom eksogen horizon diganti prakiraan hari lain pada jam yang sama
+        (geser kelipatan 24 jam), minimal seq_len + pred_len jam agar jendela tidak tumpang tindih, dan tetap di
+        dalam bagian data yang sama (train/val/test). Target tidak diubah. Latih: hari dipilih acak tiap ambil
+        (RNG torch, aman untuk worker DataLoader); val/test: tetap per indeks agar evaluasi dapat diulang."""
+        P, n = self.pred_len, len(self.data_y)
+        dmin = -(-(self.seq_len + self.pred_len) // 24)                  # hari minimum, 192 jam -> 8 hari
+        lo, hi = -(s_end // 24), (n - P - s_end) // 24                  # hari geser yang masih di dalam data
+        neg, pos = max(0, -dmin - lo + 1), max(0, hi - dmin + 1)          # jumlah pilihan k <= -dmin dan k >= dmin
+        assert neg + pos > 0, 'bagian data terlalu pendek untuk extend_swap'
+        u = int(torch.randint(neg + pos, (1,))) if self.set_type == 0 else \
+            int(np.random.default_rng(index).integers(neg + pos))
+        k = lo + u if u < neg else dmin + (u - neg)
+        seq_y = seq_y.copy()
+        seq_y[-P:, :-1] = self.data_y[s_end + 24 * k:s_end + 24 * k + P, :-1]
+        return seq_y
 
     def __len__(self):
         return len(self.data_x) - self.seq_len - self.pred_len + 1

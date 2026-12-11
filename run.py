@@ -85,6 +85,10 @@ if __name__ == '__main__':
                         help='1 = future token lewat cabang cross-attention bergerbang tanh(g), g mulai 0 (hanya cross)')
     parser.add_argument('--future_drop', type=float, default=0.0,
                         help='peluang future token dibuang per sampel saat latih (butuh --future_gate 1)')
+    parser.add_argument('--future_part', type=str, default='both', choices=['both', 'cal', 'fc', 'swap'],
+                        help='Tahap 3, isolasi (hanya extend): both = prakiraan + kalender horizon; cal = kalender saja '
+                             '(prakiraan diisi rerata riwayat); fc = prakiraan saja (kalender horizon dinolkan); '
+                             'swap = prakiraan dari hari lain, jam sama, jendela tidak tumpang tindih')
     parser.add_argument('--n_global', type=int, default=1,
                         help='jumlah global token endogen (celah C, ablation); 1 = TimeXer asli')
     parser.add_argument('--down_sampling_layers', type=int, default=0, help='num of down sampling layers')
